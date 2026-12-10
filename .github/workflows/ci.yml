@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 既定は読み取りのみ
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      # サードパーティのActionはコミットSHAで固定（Dependabotが更新）
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Show versions
+        run: python -c "from PyQt6.QtCore import PYQT_VERSION_STR, QT_VERSION_STR; import PyInstaller, sys; print('Python', sys.version); print('PyQt6', PYQT_VERSION_STR, '/ Qt', QT_VERSION_STR); print('PyInstaller', PyInstaller.__version__)"
+
+      # 計算エンジンの検証（node があるので site/calc.js との照合も行う）と画面の起動確認
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -v tests
+
+      # 入っているパッケージ全部（PyQt6-Qt6 などの間接依存も含む）を既知の脆弱性と照合
+      - name: Vulnerability audit (pip-audit)
+        run: python -m pip_audit
+
+      # EXE を作って起動まで確かめる（Dependabot の更新でビルドが壊れていないか）
+      - name: Build EXE and run self-test
+        shell: pwsh
+        run: ./msix/build_exe.ps1

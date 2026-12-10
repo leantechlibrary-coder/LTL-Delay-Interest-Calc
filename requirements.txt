@@ -1,1 +1,7 @@
-PyQt6>=6.5
+# デスクトップ版の実行とビルド（exe化）に必要なパッケージ。
+# バージョンは固定し、Dependabot が週1回まとめて更新PRを作ります。
+# ハッシュ固定（--require-hashes）は Windows で Dependabot の更新が壊れるため使いません。
+PyQt6==6.12.1
+
+# ビルド（exe化）用。Store 版の EXE の中身を決めるので、これも固定します
+pyinstaller==6.22.3

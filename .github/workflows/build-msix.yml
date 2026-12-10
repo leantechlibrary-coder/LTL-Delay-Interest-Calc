@@ -1,0 +1,153 @@
+name: Build MSIX
+
+on:
+  # Actions タブ →「Build MSIX」→「Run workflow」で手動実行。
+  # Dependabot の PR を自動マージしたあとも、dependabot-auto-merge.yml がここを起動する
+  workflow_dispatch:
+  # v1.2.0 のようなタグを push したときも実行（タグと APP_VERSION が一致していること）
+  push:
+    tags: ["v*"]
+  # ビルド設定を変更したPRでも動作確認する
+  pull_request:
+    paths:
+      - ".github/workflows/build-msix.yml"
+      - "msix/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-msix-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+      EXE_NAME: DelayInterestCalc
+      # Partner Center の「製品 ID（Product Identity）」の値をリポジトリ変数に登録する
+      IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+      PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+      DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
+      # いま Store にある版の AppxManifest.xml の <Application Id="..."> と同じ値にする
+      APP_ID: ${{ vars.MSIX_APP_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Decide version
+        shell: pwsh
+        run: |
+          $app = python -c "import ast;t=open('main.py',encoding='utf-8').read();print([n.value.value for n in ast.parse(t).body if isinstance(n,ast.Assign) and getattr(n.targets[0],'id','')=='APP_VERSION'][0])"
+          if ($app -notmatch '^\d+\.\d+\.\d+$') { throw "main.py の APP_VERSION は 1.2.3 の形にしてください: $app" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$app") {
+            throw "タグ $($env:GITHUB_REF_NAME) と APP_VERSION $app が一致しません"
+          }
+          $v = "$app.0"
+          "MSIX_VERSION=$v" | Out-File -Append $env:GITHUB_ENV
+          Write-Host "MSIX version: $v"
+
+      - name: Tests and vulnerability audit
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest -q tests
+          python -m pip_audit
+
+      - name: Build EXE and run self-test
+        shell: pwsh
+        run: ./msix/build_exe.ps1 -Name $env:EXE_NAME
+
+      # 試用版：Store に出す前に手元で動かせる EXE（フォルダごと zip でダウンロード）
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.EXE_NAME }}-exe-${{ env.MSIX_VERSION }}
+          path: dist/${{ env.EXE_NAME }}/
+          if-no-files-found: error
+
+      - name: Assemble package folder
+        shell: pwsh
+        run: |
+          $root = "pkg"
+          New-Item -ItemType Directory -Force "$root\VFS\ProgramFilesX64" | Out-Null
+          Copy-Item -Recurse "dist\$env:EXE_NAME" "$root\VFS\ProgramFilesX64\$env:EXE_NAME"
+
+          # アイコン：msix/Assets にあればそれを使い、無ければ仮アイコンを作る
+          New-Item -ItemType Directory -Force "$root\Assets" | Out-Null
+          if (Test-Path msix\Assets) { Copy-Item msix\Assets\*.png "$root\Assets\" }
+          $need = "Square150x150Logo.png","Square44x44Logo.png","StoreLogo.png"
+          $missing = $need | Where-Object { -not (Test-Path "$root\Assets\$_") }
+          if ($missing) {
+            Write-Host "::warning::msix/Assets に $($missing -join ', ') が無いため仮アイコンを使いました。Store提出前に本物の画像を入れてください。"
+            python -m pip install pillow
+            python msix\make_placeholder_assets.py "$root\Assets"
+          }
+
+          # Partner Center の値が未登録なら仮の値で作る（Storeには提出できない）
+          $vals = @{
+            IDENTITY_NAME = $env:IDENTITY_NAME; PUBLISHER = $env:PUBLISHER
+            PUBLISHER_DISPLAY_NAME = $env:PUBLISHER_DISPLAY_NAME; DISPLAY_NAME = $env:DISPLAY_NAME
+            APP_ID = $env:APP_ID
+          }
+          $dummy = @{
+            IDENTITY_NAME = "LeanTechLibrary.DelayInterestCalc.Test"; PUBLISHER = "CN=LeanTechLibraryTest"
+            PUBLISHER_DISPLAY_NAME = "Lean Tech Library"; DISPLAY_NAME = "遅延損害金計算機（テスト）"
+            APP_ID = "DelayInterestCalc"
+          }
+          foreach ($k in @($vals.Keys)) {
+            if (-not $vals[$k]) {
+              Write-Host "::warning::リポジトリ変数 MSIX_$k が未登録のため仮の値で作りました。このMSIXはStoreに提出できません。"
+              $vals[$k] = $dummy[$k]
+            }
+          }
+          $vals["EXE_NAME"] = $env:EXE_NAME
+          $m = Get-Content msix\AppxManifest.xml -Raw -Encoding UTF8
+          foreach ($k in $vals.Keys) { $m = $m.Replace("{{$k}}", [Security.SecurityElement]::Escape($vals[$k])) }
+          $m = $m.Replace("{{VERSION}}", $env:MSIX_VERSION)
+          if ($m -match '\{\{[A-Z_]+\}\}') { throw "AppxManifest.xml に置き換えていない値があります: $($Matches[0])" }
+          [IO.File]::WriteAllText("$PWD\$root\AppxManifest.xml", $m, [Text.UTF8Encoding]::new($false))
+
+      - name: Pack MSIX
+        shell: pwsh
+        run: |
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $makeappx) { throw "makeappx.exe が見つかりません" }
+          Write-Host "Using $($makeappx.FullName)"
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $makeappx.FullName pack /o /d pkg /p "out\$($env:EXE_NAME)_$($env:MSIX_VERSION)_x64.msix"
+          if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }
+          Get-FileHash out\*.msix -Algorithm SHA256 | Format-List
+
+      - name: Summary
+        shell: pwsh
+        run: |
+          $info = python -c "from PyQt6.QtCore import PYQT_VERSION_STR as p, QT_VERSION_STR as q; import PyInstaller, sys; print(f'Python {sys.version.split()[0]} / PyQt6 {p} / Qt {q} / PyInstaller {PyInstaller.__version__}')"
+          @(
+            "## 遅延損害金計算機 $($env:MSIX_VERSION)",
+            "",
+            "- $info",
+            "- 成果物（このページ下の Artifacts）",
+            "  - ``$($env:EXE_NAME)-exe-$($env:MSIX_VERSION)``: 試用の EXE。zip を展開して ``$($env:EXE_NAME).exe`` を起動",
+            "  - ``$($env:EXE_NAME)-msix-$($env:MSIX_VERSION)``: Partner Center にアップロードする MSIX",
+            "- Store に出したら、このコミットに ``v$($env:MSIX_VERSION -replace '\.0$','')`` タグを付けて Release を作る（AGPL のソース公開）"
+          ) | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.EXE_NAME }}-msix-${{ env.MSIX_VERSION }}
+          path: out/*.msix
+          if-no-files-found: error

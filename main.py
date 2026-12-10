@@ -741,7 +741,57 @@ class MainWindow(QMainWindow):
         clipboard.setText(self.detail_text.toPlainText())
 
 
+def run_selftest(log_path: str | None = None) -> int:
+    """ビルドした EXE の動作確認（CI で `--selftest` を付けて起動する）。
+
+    画面を作り、代表例を1件、画面の入力欄から計算する。結果が合えば 0、違えば 1 を返す。
+    PyQt6 や PyInstaller の更新で EXE に部品が入らなかったときに、ここで気づける。
+    """
+    import traceback
+
+    lines = []
+    ok = False
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setStyle("Fusion")
+    warnings = []
+    original_warning = QMessageBox.warning
+    # 入力エラーのダイアログで止まらないよう、記録だけする
+    QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[1:3]))
+    try:
+        window = MainWindow()
+        window.show()
+        app.processEvents()
+        window.principal_edit.setText("100000000")
+        window.rate_edit.setText("3")
+        window.start_date_widget.set_date(date(2023, 7, 1))
+        window.end_date_widget.set_date(date(2024, 7, 1))
+        window.rb_include.setChecked(True)
+        window.rb_leap_yes.setChecked(True)
+        window.rb_trunc_each.setChecked(True)
+        window.on_calculate()
+        app.processEvents()
+        got = window.lbl_delay.text()
+        # 1年 + 閏年の1日: 100,000,000 × 3% × (1 + 1/366) = 3,008,196
+        ok = got == "3,008,196 円" and not warnings
+        lines.append(f"delay_interest={got!r} warnings={warnings!r}")
+        about = AboutDialog(window)
+        about.close()
+        window.close()
+    except Exception:
+        lines.append(traceback.format_exc())
+        ok = False
+    finally:
+        QMessageBox.warning = original_warning
+    lines.append(f"APP_VERSION={APP_VERSION} selftest={'OK' if ok else 'NG'}")
+    if log_path:
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    return 0 if ok else 1
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--selftest":
+        sys.exit(run_selftest(sys.argv[2] if len(sys.argv) >= 3 else None))
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     window = MainWindow()

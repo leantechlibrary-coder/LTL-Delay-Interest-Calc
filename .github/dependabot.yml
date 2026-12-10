@@ -1,0 +1,49 @@
+version: 2
+updates:
+  # requirements*.txt の Python パッケージ（PyQt6・PyInstaller・テスト用ツール）
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    # 公開直後の悪性リリースを避けるため3日待つ（セキュリティ更新はこの待機なしで来ます）
+    cooldown:
+      default-days: 3
+    groups:
+      # マイナー・パッチ更新はまとめて1つのPRにする。CIが通れば自動でマージ → MSIXをビルド
+      # メジャー更新はグループに入らず別PRになり、自動マージもしない（手で確認してからマージ）
+      python-packages:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    open-pull-requests-limit: 5
+    assignees:
+      - "leantechlibrary-coder"
+    labels:
+      - "dependencies"
+
+  # GitHub Actions のワークフロー（SHA固定のActionを更新）
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    cooldown:
+      default-days: 3
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    assignees:
+      - "leantechlibrary-coder"
+    labels:
+      - "dependencies"
