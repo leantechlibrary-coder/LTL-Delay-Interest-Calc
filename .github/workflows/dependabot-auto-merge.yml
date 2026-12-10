@@ -1,0 +1,153 @@
+name: Dependabot auto-merge
+
+# CI が成功した Dependabot の PR を自動でマージし、アプリに入る依存（requirements.txt）が
+# 変わったときは、パッチ番号を1つ上げて「Build MSIX」を起動する。
+#
+# GitHub の自動マージ（gh pr merge --auto）は使わない。GITHUB_TOKEN でマージすると
+# main への push でワークフローが起動しないため、マージ後のビルドを続けられない。
+# ここでは CI の成功を確かめてから自分でマージし、Build MSIX は workflow_dispatch で起動する
+# （workflow_dispatch は GITHUB_TOKEN からでも起動できる）。
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+# 同時に複数のPRを処理しない（バージョン番号の取り合いを防ぐ）
+concurrency:
+  group: dependabot-auto-merge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write       # マージとバージョン番号のコミット
+      pull-requests: write  # マージ・ラベル付け
+      actions: write        # Build MSIX の起動
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    outputs:
+      rebuild: ${{ steps.merge.outputs.rebuild }}
+      number: ${{ steps.check.outputs.number }}
+    steps:
+      - name: Check the pull request
+        id: check
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/pulls?state=open&head=$OWNER:$HEAD_BRANCH" \
+                 --jq "[.[] | select(.head.sha == \"$HEAD_SHA\")][0]")
+          if [ -z "$pr" ] || [ "$pr" = "null" ]; then
+            echo "CI が通ったコミットが、開いている PR の最新コミットではありません。何もしません。"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          number=$(jq -r .number <<<"$pr")
+          author=$(jq -r .user.login <<<"$pr")
+          base=$(jq -r .base.ref <<<"$pr")
+          draft=$(jq -r .draft <<<"$pr")
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "PR #$number author=$author base=$base draft=$draft"
+          if [ "$author" != "dependabot[bot]" ] || [ "$base" != "$DEFAULT_BRANCH" ] || [ "$draft" != "false" ]; then
+            echo "Dependabot が $DEFAULT_BRANCH へ出した PR ではないので、何もしません。"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          # 人の手が入ったPRは自動マージしない（全コミットの作成者が Dependabot であること）
+          others=$(gh api "repos/$REPO/pulls/$number/commits?per_page=100" \
+                     --jq '[.[] | select(.author.login != "dependabot[bot]")] | length')
+          if [ "$others" != "0" ]; then
+            echo "::notice::PR #$number には Dependabot 以外のコミットがあるため、自動マージしません。"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          # メジャー更新は自動マージしない（Dependabot のコミットメッセージに種類が書かれている）
+          msg=$(gh api "repos/$REPO/commits/$HEAD_SHA" --jq .commit.message)
+          if grep -q "update-type: version-update:semver-major" <<<"$msg"; then
+            gh api -X POST "repos/$REPO/issues/$number/labels" -f "labels[]=major-update" > /dev/null
+            echo "::notice::PR #$number はメジャー更新のため自動マージしません。内容を確認して手でマージしてください。"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Merge
+        id: merge
+        if: steps.check.outputs.proceed == 'true'
+        env:
+          NUMBER: ${{ steps.check.outputs.number }}
+        run: |
+          set -euo pipefail
+          files=$(gh api "repos/$REPO/pulls/$NUMBER/files?per_page=100" --jq '.[].filename')
+          echo "変更されたファイル:"; echo "$files"
+          # sha を渡すので、CI の後に別のコミットが積まれていたらマージは失敗する
+          gh api -X PUT "repos/$REPO/pulls/$NUMBER/merge" \
+            -f merge_method=squash -f sha="$HEAD_SHA" --jq .message
+          if grep -qx "requirements.txt" <<<"$files"; then
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "アプリに入る依存は変わっていないので、MSIX は作り直しません。"
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  bump-and-build:
+    needs: merge
+    if: needs.merge.outputs.rebuild == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NUMBER: ${{ needs.merge.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      # Store は同じバージョン番号のパッケージを受け付けないので、パッチ番号を1つ上げる
+      - name: Bump APP_VERSION
+        id: bump
+        run: |
+          set -euo pipefail
+          new=$(python3 - <<'PY'
+          import re
+          p = "main.py"
+          s = open(p, encoding="utf-8").read()
+          m = re.search(r'^APP_VERSION = "(\d+)\.(\d+)\.(\d+)"$', s, re.M)
+          if not m:
+              raise SystemExit("main.py に APP_VERSION が見つかりません")
+          new = f"{m[1]}.{m[2]}.{int(m[3]) + 1}"
+          s = s[:m.start()] + f'APP_VERSION = "{new}"' + s[m.end():]
+          open(p, "w", encoding="utf-8", newline="").write(s)
+          print(new)
+          PY
+          )
+          echo "version=$new" >> "$GITHUB_OUTPUT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Bump version to $new for dependency update (#$NUMBER)"
+          for i in 1 2 3; do
+            git push origin "HEAD:${{ github.event.repository.default_branch }}" && break
+            git pull --rebase origin "${{ github.event.repository.default_branch }}"
+          done
+
+      - name: Start Build MSIX
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          gh workflow run build-msix.yml --repo "${{ github.repository }}" \
+            --ref "${{ github.event.repository.default_branch }}"
+          echo "::notice::v$VERSION をビルドします。Actions →「Build MSIX」の成果物から EXE と MSIX を取り出せます。"

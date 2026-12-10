@@ -34,9 +34,12 @@
 ```
 main.py            デスクトップ版の画面（PyQt6）
 calc_engine.py     計算エンジン（Python）
-requirements.txt   デスクトップ版の依存ライブラリ
+requirements.txt   デスクトップ版の依存ライブラリ（ビルド用の PyInstaller を含む。バージョン固定）
+requirements-dev.txt  テスト・脆弱性チェック用
+msix/              MSIX の AppxManifest.xml（テンプレート）と EXE のビルドスクリプト
+.github/           Dependabot・CI・自動マージ・Build MSIX の設定
 site/              Web版一式（calc.js は calc_engine.py と同じ結果・同じ明細文を返す）
-tests/             計算エンジンの検証スクリプト
+tests/             計算エンジンの検証と画面の起動確認
 BUILD.md           デスクトップ版のビルド・Store 提出手順
 site/DEPLOY.md     Web版のデプロイ手順
 ```
@@ -57,6 +60,8 @@ python main.py
 ```bash
 python tests/check_engines.py
 ```
+
+画面の起動確認も含めて全部を流すときは `pip install -r requirements-dev.txt` のあと `python -m pytest tests`。
 
 ## 免責事項
 

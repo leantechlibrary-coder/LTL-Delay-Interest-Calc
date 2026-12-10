@@ -1,78 +1,87 @@
 # デスクトップ版のビルドと Microsoft Store への提出
 
-Windows 上で行います。必要なもの: Python 3.10 以降、Windows SDK（`makeappx.exe`）。
+ビルドは GitHub Actions の「Build MSIX」で行います（Windows 上で動きます）。
+手元でビルドする場合も、同じスクリプト `msix/build_exe.ps1` を使います。
 
-## 1. バージョンを上げる
+## 依存ライブラリの自動更新
 
-次の2か所を同じ番号にします。Store は同じ番号のパッケージを受け付けません。
+PyQt6 などを常に最新に保つことが一番の防御なので、更新は自動で流れるようにしています。
 
-- `main.py` の `APP_VERSION`（例: `"1.1.0"`）
-- `AppxManifest.xml` の `Identity` の `Version`（例: `1.1.0.0`。4桁目は常に 0）
+1. **Dependabot**（`.github/dependabot.yml`）が毎週月曜 9:00（日本時間）に更新を確認します。
+   公開から3日たった版だけを対象にし（悪性リリース対策）、マイナー・パッチ更新は1つのPRにまとめます。
+   セキュリティ更新は3日待たずに来ます。
+2. **CI**（`.github/workflows/ci.yml`、Windows）が PR ごとに次を行います。
+   - 計算エンジンの検証（`site/calc.js` との照合を含む）と画面の起動確認（pytest）
+   - 入っている全パッケージの脆弱性チェック（pip-audit）
+   - PyInstaller で EXE を作り、`--selftest` で起動して代表例を1件計算
+3. **Dependabot auto-merge**（`.github/workflows/dependabot-auto-merge.yml`）が、CI に通った
+   Dependabot の PR を自動でマージします。メジャー更新・Dependabot 以外のコミットが入った PR は
+   マージせず、メジャー更新には `major-update` ラベルを付けます（内容を見て手でマージ）。
+4. アプリに入る依存（`requirements.txt`）が変わったときは、`main.py` の `APP_VERSION` の
+   パッチ番号を1つ上げてコミットし（例: 1.1.0 → 1.1.1）、**Build MSIX** を起動します。
+   GitHub Actions のバージョンやテスト用ツールだけの更新では、MSIX は作り直しません。
 
-## 2. 検証
+ハッシュ固定（`--require-hashes`）は、Windows で Dependabot の更新が壊れるため使いません。
+バージョンは `==` で固定し、Actions はコミットSHAで固定しています（どちらも Dependabot が更新）。
 
-```bash
-python tests/check_engines.py
-```
+## Build MSIX の成果物
 
-## 3. PyInstaller でビルド
+Actions →「Build MSIX」→ 実行結果のページ下「Artifacts」から取り出せます（90日間保存）。
 
-セキュリティ修正を取り込むため、Python と PyQt6 は提出のたびに最新の安定版へ更新します。
+- `DelayInterestCalc-exe-<版>`: 試用の EXE。zip を展開して `DelayInterestCalc.exe` を起動
+- `DelayInterestCalc-msix-<版>`: Partner Center にアップロードする MSIX
 
-```bash
-pip install --upgrade -r requirements.txt pyinstaller
-```
+手で作るときは Actions →「Build MSIX」→「Run workflow」。
+`v1.2.0` のようなタグを push したときも動きます（タグと `APP_VERSION` が一致していること）。
 
-`dist` と `build` フォルダが残っていれば削除してからビルドします。
-MSIX に入れるので必ず `--onedir` を使います（`--onefile` は不可）。
-`【EXE名】` は `AppxManifest.xml` の `Executable` に書いたファイル名と一致させます。
+## 手で版を上げるとき（機能の変更など）
 
-```bash
-pyinstaller --onedir --windowed --name "【EXE名】" --icon=app_icon.ico main.py
-```
+`main.py` の `APP_VERSION`（例: `"1.2.0"`）だけを変えます。MSIX の版（`1.2.0.0`）は
+ここから自動で作ります。Store は同じ番号・小さい番号のパッケージを受け付けません。
 
-`dist\【EXE名】\` に EXE と `_internal` フォルダができます。
+## 初回だけ必要な準備
 
-## 4. MSIX 用フォルダを用意
+### リポジトリ変数（Settings → Secrets and variables → Actions → Variables）
 
-```
-【作業フォルダ】\
-├── AppxManifest.xml
-├── Assets\
-│   ├── Square150x150Logo.png   150×150
-│   ├── Square44x44Logo.png     44×44
-│   ├── StoreLogo.png           50×50
-│   └── Wide310x150Logo.png     310×150
-└── VFS\ProgramFilesX64\【アプリフォルダ】\
-    ├── 【EXE名】.exe
-    └── _internal\              ← dist の中身を丸ごとコピー
-```
+Partner Center →対象アプリ→「製品 ID（Product Identity）」の値と、いま Store にある版の
+`AppxManifest.xml` の値を登録します。未登録だと仮の値で作り、その MSIX は Store に出せません。
 
-`AppxManifest.xml` の `Identity`（`Name`・`Publisher`）と `PublisherDisplayName`、`DisplayName` は
-Partner Center の「Product Identity」ページの値と完全に一致させます。
-`runFullTrust` 以外の Capability は不要です（このアプリは通信もファイルアクセスも行いません）。
+| 変数 | 値 |
+|---|---|
+| `MSIX_IDENTITY_NAME` | Package/Identity/Name |
+| `MSIX_PUBLISHER` | Package/Identity/Publisher（`CN=...`） |
+| `MSIX_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+| `MSIX_DISPLAY_NAME` | Store で予約したアプリ名（完全一致） |
+| `MSIX_APP_ID` | いまの `AppxManifest.xml` の `<Application Id="...">`（変えるとスタートメニューのピン留めが外れます） |
 
-`AppxManifest.xml`・アイコン・`app_icon.ico` はこのリポジトリには含まれていません。
+### アイコン
 
-## 5. パッケージ化
+- `app_icon.ico`（リポジトリ直下）: EXE のアイコン
+- `msix/Assets/` に `Square150x150Logo.png`（150×150）・`Square44x44Logo.png`（44×44）・`StoreLogo.png`（50×50）
 
-OneDrive 同期フォルダと `C:\` 直下は避け、`C:\temp\` などに出力します。
+無いときは仮のアイコンでビルドし、警告を出します。
 
-```bash
-"C:\Program Files (x86)\Windows Kits\10\App Certification Kit\makeappx.exe" pack /d "【作業フォルダ】" /p "C:\temp\【EXE名】.msix"
-```
+## Store への提出
 
-署名は Store 側で行われるため、自分で署名する必要はありません。
+1. Build MSIX の EXE を手元で試す
+2. Partner Center → 対象アプリ → Packages で古いパッケージを Remove し、新しい MSIX をアップロード
+3. 計算結果が変わる更新では、Store listing の「What's new」に変更内容を書く
+4. Submit for certification
 
-## 6. 提出
-
-1. Partner Center → 対象アプリ → Packages で古いパッケージを Remove し、新しい MSIX をアップロード
-2. 計算結果が変わる更新では、Store listing の「What's new」に変更内容を書く
-3. Submit for certification
-
-## 7. GitHub に反映
+## GitHub に反映
 
 AGPL-3.0 のため、配布したバージョンのソースを公開します。
+Store に出したら、そのビルドのコミットに `v<版>`（例: `v1.1.1`）のタグを付け、Release を作ります。
 
-1. 変更を main に取り込む
-2. Releases → 新しいリリースを作成（タグ例: `v1.1.0`）し、変更内容を記載
+## 手元でビルドする場合
+
+Windows・Python 3.10 以降・Windows SDK（`makeappx.exe`）が必要です。
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest tests
+pwsh msix\build_exe.ps1
+```
+
+`dist\DelayInterestCalc\` に EXE と `_internal` フォルダができます。MSIX に入れるので `--onedir` です
+（`--onefile` は不可）。パッケージの組み立ては `.github/workflows/build-msix.yml` の手順と同じです。
