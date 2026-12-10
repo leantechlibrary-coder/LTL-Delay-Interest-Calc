@@ -3,9 +3,8 @@
 判決・和解後の振込額計算に特化した遅延損害金計算ツールです。
 裁判所方式（端数期間暦年閏年説）と年365日日割特約に対応しています。
 
-- **デスクトップ版**（Windows 10 / 11）: Microsoft Store で配布。`main.py` + `calc_engine.py`
+- **デスクトップ版**（Windows 10 / 11）: [Microsoft Store で配布](https://apps.microsoft.com/detail/9mxzcmpmgr1c?hl=ja-JP&gl=JP)。`main.py` + `calc_engine.py`
 - **Web版（PWA）**: `site/` 以下の静的ファイル。ブラウザだけで動作。
-  以前は Cloudflare Pages で公開していましたが、**現在は非公開**です（再公開の手順は [site/DEPLOY.md](site/DEPLOY.md)）
 
 どちらも完全オフラインで動作し、入力内容の送信・保存は行いません（[PRIVACY.md](PRIVACY.md)）。
 
