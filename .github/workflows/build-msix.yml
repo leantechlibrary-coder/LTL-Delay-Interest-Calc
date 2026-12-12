@@ -1,5 +1,9 @@
 name: Build MSIX
 
+# 作った EXE と MSIX は、Release の「下書き」に付ける（下書きは書き込み権限のある人にしか見えない）。
+# Actions の Artifacts は、公開リポジトリだと GitHub にログインした人なら誰でも落とせるので、
+# release ジョブへの受け渡しに数分だけ使い、すぐ消す。PR の動作確認ではビルドだけして何も残さない。
+
 on:
   # Actions タブ →「Build MSIX」→「Run workflow」で手動実行。
   # Dependabot の PR を自動マージしたあとも、dependabot-auto-merge.yml がここを起動する
@@ -24,6 +28,9 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      artifact_id: ${{ steps.handoff.outputs.artifact-id }}
     env:
       PYTHONUTF8: "1"
       EXE_NAME: DelayInterestCalc
@@ -49,6 +56,7 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Decide version
+        id: version
         shell: pwsh
         run: |
           $app = python -c "import ast;t=open('main.py',encoding='utf-8').read();print([n.value.value for n in ast.parse(t).body if isinstance(n,ast.Assign) and getattr(n.targets[0],'id','')=='APP_VERSION'][0])"
@@ -58,6 +66,7 @@ jobs:
           }
           $v = "$app.0"
           "MSIX_VERSION=$v" | Out-File -Append $env:GITHUB_ENV
+          "version=$v" | Out-File -Append $env:GITHUB_OUTPUT
           Write-Host "MSIX version: $v"
 
       - name: Tests and vulnerability audit
@@ -70,13 +79,6 @@ jobs:
       - name: Build EXE and run self-test
         shell: pwsh
         run: ./msix/build_exe.ps1 -Name $env:EXE_NAME
-
-      # 試用版：Store に出す前に手元で動かせる EXE（フォルダごと zip でダウンロード）
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.EXE_NAME }}-exe-${{ env.MSIX_VERSION }}
-          path: dist/${{ env.EXE_NAME }}/
-          if-no-files-found: error
 
       - name: Assemble package folder
         shell: pwsh
@@ -132,22 +134,78 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }
           Get-FileHash out\*.msix -Algorithm SHA256 | Format-List
 
+      # 試用の EXE（フォルダごと zip）。MSIX と同じ out フォルダに置く
+      - name: Zip EXE
+        shell: pwsh
+        run: Compress-Archive -Path "dist\$env:EXE_NAME" -DestinationPath "out\$($env:EXE_NAME)_$($env:MSIX_VERSION)_x64-exe.zip"
+
       - name: Summary
         shell: pwsh
         run: |
           $info = python -c "from PyQt6.QtCore import PYQT_VERSION_STR as p, QT_VERSION_STR as q; import PyInstaller, sys; print(f'Python {sys.version.split()[0]} / PyQt6 {p} / Qt {q} / PyInstaller {PyInstaller.__version__}')"
+          $tag = "v$($env:MSIX_VERSION -replace '\.0$','')"
+          $where = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { "PR の動作確認なので、ファイルは残しません。" } else { "Releases の下書き ``$tag`` に付けます（見えるのは書き込み権限のある人だけ）。" }
           @(
             "## 遅延損害金計算機 $($env:MSIX_VERSION)",
             "",
             "- $info",
-            "- 成果物（このページ下の Artifacts）",
-            "  - ``$($env:EXE_NAME)-exe-$($env:MSIX_VERSION)``: 試用の EXE。zip を展開して ``$($env:EXE_NAME).exe`` を起動",
-            "  - ``$($env:EXE_NAME)-msix-$($env:MSIX_VERSION)``: Partner Center にアップロードする MSIX",
-            "- Store に出したら、このコミットに ``v$($env:MSIX_VERSION -replace '\.0$','')`` タグを付けて Release を作る（AGPL のソース公開）"
+            "- $where",
+            "  - ``$($env:EXE_NAME)_$($env:MSIX_VERSION)_x64.msix``: Partner Center にアップロードする MSIX",
+            "  - ``$($env:EXE_NAME)_$($env:MSIX_VERSION)_x64-exe.zip``: 試用の EXE。展開して ``$($env:EXE_NAME).exe`` を起動",
+            "- Store に出したら、その下書きを公開する（公開すると EXE と MSIX は自動で外れ、ソースだけの Release になる。AGPL のソース公開）"
           ) | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # release ジョブへの受け渡し用。公開リポジトリでは誰でも落とせるので、1日で消える設定にし、
+      # release ジョブが下書きに付けたらすぐ消す
+      - name: Hand off to the release job
+        id: handoff
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.EXE_NAME }}-msix-${{ env.MSIX_VERSION }}
-          path: out/*.msix
+          name: release-files
+          path: out/*
           if-no-files-found: error
+          retention-days: 1
+
+  release:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # Release の下書きを作る
+      actions: write    # 受け渡しに使った Artifact を消す
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: out
+
+      # 下書きにだけ付ける。同じ版の下書きがあれば差し替え、公開済みの Release には付けない
+      - name: Attach to draft release
+        run: |
+          set -euo pipefail
+          tag="v${VERSION%.0}"
+          state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"$tag\")][0] | if . == null then \"none\" elif .draft then \"draft\" else \"published\" end")
+          case "$state" in
+            published)
+              echo "::error::$tag の Release はもう公開されています。公開した Release にはファイルを付けません。main.py の APP_VERSION を上げてください。"
+              exit 1 ;;
+            draft)
+              gh release upload "$tag" out/* --clobber --repo "$GITHUB_REPOSITORY"
+              gh release edit "$tag" --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" ;;
+            none)
+              gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+                --title "LTL 遅延損害金計算機 $tag" \
+                --notes "Store 提出用の MSIX と試用の EXE を付けた下書きです。Store に出したらこの下書きを公開してください。公開すると EXE と MSIX は自動で外れ、ソースだけの Release になります。" ;;
+          esac
+          echo "::notice::Releases の下書き $tag に MSIX と EXE を付けました。"
+
+      - name: Delete the handoff artifact
+        if: always() && env.ARTIFACT_ID != ''
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"

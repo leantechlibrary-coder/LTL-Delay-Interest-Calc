@@ -26,10 +26,18 @@ PyQt6 などを常に最新に保つことが一番の防御なので、更新�
 
 ## Build MSIX の成果物
 
-Actions →「Build MSIX」→ 実行結果のページ下「Artifacts」から取り出せます（90日間保存）。
+できたファイルは **Releases の下書き** `v<版>`（例: `v1.1.1`）に付きます。
+下書きはリポジトリに書き込める人にしか見えません。
 
-- `DelayInterestCalc-exe-<版>`: 試用の EXE。zip を展開して `DelayInterestCalc.exe` を起動
-- `DelayInterestCalc-msix-<版>`: Partner Center にアップロードする MSIX
+- `DelayInterestCalc_<版>_x64.msix`: Partner Center にアップロードする MSIX
+- `DelayInterestCalc_<版>_x64-exe.zip`: 試用の EXE。展開して `DelayInterestCalc.exe` を起動
+
+Actions の Artifacts には残しません。公開リポジトリの Artifacts は、GitHub にログインした人なら
+誰でもダウンロードできるためです（ジョブ間の受け渡しに数分だけ使い、すぐ消します）。
+PR の動作確認のビルドでは、ファイルは何も残しません。
+
+同じ版の下書きがすでにあれば、ファイルを差し替えます。公開済みの版には付けず、エラーで止まります
+（`APP_VERSION` を上げてから作り直します）。
 
 手で作るときは Actions →「Build MSIX」→「Run workflow」。
 `v1.2.0` のようなタグを push したときも動きます（タグと `APP_VERSION` が一致していること）。
@@ -63,7 +71,7 @@ Partner Center →対象アプリ→「製品 ID（Product Identity）」の値�
 
 ## Store への提出
 
-1. Build MSIX の EXE を手元で試す
+1. Releases の下書きから EXE を落として手元で試す
 2. Partner Center → 対象アプリ → Packages で古いパッケージを Remove し、新しい MSIX をアップロード
 3. 計算結果が変わる更新では、Store listing の「What's new」に変更内容を書く
 4. Submit for certification
@@ -71,7 +79,9 @@ Partner Center →対象アプリ→「製品 ID（Product Identity）」の値�
 ## GitHub に反映
 
 AGPL-3.0 のため、配布したバージョンのソースを公開します。
-Store に出したら、そのビルドのコミットに `v<版>`（例: `v1.1.1`）のタグを付け、Release を作ります。
+Store に出したら、Releases の下書き `v<版>` を開いて「Publish release」を押します。
+タグはそのビルドのコミットに付きます。公開すると「Strip built files from published releases」が
+EXE・MSIX・zip を外すので、公開された Release に付くのは GitHub が自動で付けるソースだけです。
 
 ## 手元でビルドする場合
 
