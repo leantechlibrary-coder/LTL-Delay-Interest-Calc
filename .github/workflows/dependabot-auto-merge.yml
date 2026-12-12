@@ -150,4 +150,4 @@ jobs:
         run: |
           gh workflow run build-msix.yml --repo "${{ github.repository }}" \
             --ref "${{ github.event.repository.default_branch }}"
-          echo "::notice::v$VERSION をビルドします。Actions →「Build MSIX」の成果物から EXE と MSIX を取り出せます。"
+          echo "::notice::v$VERSION をビルドします。できた EXE と MSIX は Releases の下書き v$VERSION に付きます。"
