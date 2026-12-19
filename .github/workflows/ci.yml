@@ -35,10 +35,10 @@ jobs:
         run: python -c "from PyQt6.QtCore import PYQT_VERSION_STR, QT_VERSION_STR; import PyInstaller, sys; print('Python', sys.version); print('PyQt6', PYQT_VERSION_STR, '/ Qt', QT_VERSION_STR); print('PyInstaller', PyInstaller.__version__)"
 
       # 計算エンジンの検証（node があるので site/calc.js との照合も行う）と画面の起動確認
-      - name: Tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -v tests
+      # 中身は scripts/check.sh（手元と同じチェック）
+      - name: Tests (scripts/check.sh)
+        shell: bash
+        run: bash scripts/check.sh
 
       # 入っているパッケージ全部（PyQt6-Qt6 などの間接依存も含む）を既知の脆弱性と照合
       - name: Vulnerability audit (pip-audit)
