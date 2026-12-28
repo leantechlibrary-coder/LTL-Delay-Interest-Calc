@@ -17,7 +17,7 @@ from PyQt6.QtGui import QFont, QRegularExpressionValidator, QAction
 
 from calc_engine import calculate
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 
 
 # 元号定義: (名前, 開始日, 西暦オフセット)。新しい順
